@@ -3,7 +3,7 @@ import { supabase } from './supabase';
 import './style.css';
 
 const CATEGORIES = ['Pessoal', 'Ideias', 'Trabalho', 'Estudos', 'Projetos'];
-const EMPTY_NOTE = { title: '', content: '', category: 'Pessoal', is_favorite: false };
+const EMPTY_NOTE = { title: '', content: '', category: 'Pessoal', is_favorite: false, image_paths: [] };
 
 function formatDate(value) {
   if (!value) return '';
@@ -27,6 +27,8 @@ export default function App() {
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(EMPTY_NOTE);
   const [saving, setSaving] = useState(false);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [imagePreviews, setImagePreviews] = useState([]);
   const [toast, setToast] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
 
@@ -77,16 +79,54 @@ export default function App() {
   function novaAnotacao() {
     setEditingId(null);
     setDraft({ ...EMPTY_NOTE });
+    setImagePreviews([]);
     setEditorOpen(true);
     setMobileMenu(false);
   }
 
   function editarAnotacao(note) {
     setEditingId(note.id);
-    setDraft({ title: note.title || '', content: note.content || '', category: note.category || 'Pessoal', is_favorite: !!note.is_favorite });
+    const paths = note.image_paths || [];
+    setDraft({ title: note.title || '', content: note.content || '', category: note.category || 'Pessoal', is_favorite: !!note.is_favorite, image_paths: paths });
+    setImagePreviews([]);
+    if (paths.length) {
+      const previews = await Promise.all(paths.map(async path => {
+        const { data } = await supabase.storage.from('note-images').createSignedUrl(path, 3600);
+        return data && data.signedUrl ? { path, url: data.signedUrl } : null;
+      }));
+      setImagePreviews(previews.filter(Boolean));
+    }
     setEditorOpen(true);
   }
 
+  async function adicionarImagens(event) {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!files.length) return;
+    const valid = files.filter(file => file.type.startsWith('image/') && file.size <= 5 * 1024 * 1024);
+    if (valid.length !== files.length) setToast('Use imagens de até 5 MB cada.');
+    if (!valid.length) return;
+    setUploadingImages(true);
+    const added = [];
+    for (const file of valid) {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+      const path = session.user.id + '/' + crypto.randomUUID() + '-' + safeName;
+      const { error } = await supabase.storage.from('note-images').upload(path, file, { contentType: file.type, upsert: false });
+      if (error) { setToast(error.message); continue; }
+      const { data } = await supabase.storage.from('note-images').createSignedUrl(path, 3600);
+      added.push({ path, url: data && data.signedUrl ? data.signedUrl : URL.createObjectURL(file) });
+    }
+    setDraft(current => ({ ...current, image_paths: [...(current.image_paths || []), ...added.map(item => item.path)] }));
+    setImagePreviews(current => [...current, ...added]);
+    setUploadingImages(false);
+  }
+
+  async function removerImagem(path) {
+    const { error } = await supabase.storage.from('note-images').remove([path]);
+    if (error) { setToast(error.message); return; }
+    setDraft(current => ({ ...current, image_paths: (current.image_paths || []).filter(item => item !== path) }));
+    setImagePreviews(current => current.filter(item => item.path !== path));
+  }
   async function salvarAnotacao(event) {
     event.preventDefault();
     if (!draft.title.trim() && !draft.content.trim()) { setToast('Escreva um título ou o conteúdo da anotação.'); return; }
@@ -96,6 +136,7 @@ export default function App() {
       content: draft.content.trim(),
       category: draft.category,
       is_favorite: draft.is_favorite,
+      image_paths: draft.image_paths || [],
       user_id: session.user.id,
       updated_at: new Date().toISOString()
     };
@@ -197,7 +238,7 @@ export default function App() {
       </main>
 
       {mobileMenu && <button className="mobile-overlay" onClick={() => setMobileMenu(false)} aria-label="Fechar menu" />}
-      {editorOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setEditorOpen(false); }}><form className="editor-modal" onSubmit={salvarAnotacao}><div className="modal-heading"><div><div className="eyebrow">{editingId ? 'EDITAR REGISTRO' : 'NOVO REGISTRO'}</div><h2>{editingId ? 'Editar anotação' : 'Nova anotação'}</h2></div><button type="button" className="close-button" onClick={() => setEditorOpen(false)} aria-label="Fechar">×</button></div><label className="field-label">Título<input autoFocus value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} placeholder="Dê um título à sua anotação…" maxLength={120} /></label><label className="field-label">Categoria<select value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value })}>{CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label><label className="field-label">Sua anotação<textarea value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} placeholder="Comece a escrever aqui…" rows={10} /></label><label className="favorite-check"><input type="checkbox" checked={draft.is_favorite} onChange={event => setDraft({ ...draft, is_favorite: event.target.checked })} /> Marcar como favorita</label><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setEditorOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'Salvando…' : 'Salvar anotação'}</button></div></form></div>}
+      {editorOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setEditorOpen(false); }}><form className="editor-modal" onSubmit={salvarAnotacao}><div className="modal-heading"><div><div className="eyebrow">{editingId ? 'EDITAR REGISTRO' : 'NOVO REGISTRO'}</div><h2>{editingId ? 'Editar anotação' : 'Nova anotação'}</h2></div><button type="button" className="close-button" onClick={() => setEditorOpen(false)} aria-label="Fechar">×</button></div><label className="field-label">Título<input autoFocus value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} placeholder="Dê um título à sua anotação…" maxLength={120} /></label><label className="field-label">Categoria<select value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value })}>{CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label><label className="field-label">Sua anotação<textarea value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} placeholder="Comece a escrever aqui…" rows={10} /></label><div className="image-upload-section"><div className="image-section-heading"><strong>Fotos e imagens</strong><span>Até 5 MB por imagem</span></div><label className="image-upload-button">＋ Adicionar imagens<input type="file" accept="image/*" multiple onChange={adicionarImagens} disabled={uploadingImages || saving} /></label>{uploadingImages && <p className="image-upload-status">Enviando imagens…</p>}{imagePreviews.length > 0 && <div className="image-preview-grid">{imagePreviews.map(item => <div className="image-preview" key={item.path}><img src={item.url} alt="Imagem anexada à anotação" /><button type="button" onClick={() => removerImagem(item.path)} aria-label="Remover imagem">×</button></div>)}</div>}</div><label className="favorite-check"><input type="checkbox" checked={draft.is_favorite} onChange={event => setDraft({ ...draft, is_favorite: event.target.checked })} /> Marcar como favorita</label><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setEditorOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={saving || uploadingImages}>{saving ? 'Salvando…' : 'Salvar anotação'}</button></div></form></div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
